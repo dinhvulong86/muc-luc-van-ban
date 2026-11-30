@@ -4,8 +4,7 @@ import io
 import re
 import json
 import base64
-import urllib.request
-import urllib.error
+import requests
 import pytesseract
 from PIL import Image, ImageOps
 
@@ -14,7 +13,8 @@ st.title("📂 Hệ thống tự động đọc ảnh & tính Tờ số Mục l�
 
 GITHUB_REPO = "dinhvulong86/muc-luc-van-ban"
 DATA_FILE = "du_lieu_muc_luc.json"
-GITHUB_TOKEN = st.secrets.get("GITHUB_TOKEN", "") if hasattr(st, "secrets") else ""
+raw_token = st.secrets.get("GITHUB_TOKEN", "") if hasattr(st, "secrets") else ""
+GITHUB_TOKEN = raw_token.strip() if raw_token else ""
 
 def tinh_toan_to_so(df):
 ----df = df.copy()
@@ -54,45 +54,41 @@ DEFAULT_DATA = list((
 ----{"Số TT": 18, "Số, ký hiệu văn bản": "783/QĐ-UBND", "Ngày tháng văn bản": "29/07/2022", "Tác giả văn bản": "UBND huyện Quảng Ninh", "Trích yếu nội dung văn bản": "Quyết định về việc thu hồi đất do GPMB thực hiện dự án Phát triển quỹ đất ở tại thôn Tả Phan, xã Duy Ninh, huyện Quảng Ninh", "Số tờ": 1, "Tờ số": 23, "Ghi chú": "Bản sao"}
 ))
 
-# Hàm tải dữ liệu đã lưu từ GitHub khi mở trang hoặc bấm F5
 def tai_du_lieu_tu_github():
 ----if not GITHUB_TOKEN:
 --------return pd.DataFrame(DEFAULT_DATA)
 ----url = f"https://github.com{GITHUB_REPO}/contents/{DATA_FILE}"
-----req = urllib.request.Request(url, headers={"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github.v3+json"})
+----headers = {"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github.v3+json"}
 ----try:
---------with urllib.request.urlopen(req) as resp:
-------------res = json.loads(resp.read().decode("utf-8"))
-------------content = base64.b64decode(res["content"]).decode("utf-8")
-------------records = json.loads(content)
-------------return pd.DataFrame(records)
+--------resp = requests.get(url, headers=headers, timeout=10)
+--------if resp.status_code == 200:
+------------content = base64.b64decode(resp.json().get("content", "")).decode("utf-8")
+------------return pd.DataFrame(json.loads(content))
 ----except Exception:
---------return pd.DataFrame(DEFAULT_DATA)
+--------pass
+----return pd.DataFrame(DEFAULT_DATA)
 
-# Hàm tự động lưu dữ liệu lên GitHub để chống mất khi F5
 def luu_du_lieu_len_github(df):
 ----if not GITHUB_TOKEN:
---------return False
+--------return False, "Chưa có Token"
 ----url = f"https://github.com{GITHUB_REPO}/contents/{DATA_FILE}"
-----headers = {"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github.v3+json", "Content-Type": "application/json"}
-----sha = None
+----headers = {"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github.v3+json"}
 ----try:
---------req_get = urllib.request.Request(url, headers=headers)
---------with urllib.request.urlopen(req_get) as resp:
-------------sha = json.loads(resp.read().decode("utf-8")).get("sha")
-----except urllib.error.HTTPError:
---------pass
-----json_str = df.fillna("").to_json(orient="records", force_ascii=False, indent=2)
-----b64_content = base64.b64encode(json_str.encode("utf-8")).decode("utf-8")
-----payload = {"message": "Cap nhat du lieu muc luc", "content": b64_content}
-----if sha:
---------payload["sha"] = sha
-----req_put = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="PUT")
-----try:
---------with urllib.request.urlopen(req_put):
-------------return True
-----except Exception:
---------return False
+--------sha = None
+--------resp_get = requests.get(url, headers=headers, timeout=10)
+--------if resp_get.status_code == 200:
+------------sha = resp_get.json().get("sha")
+--------json_str = df.fillna("").to_json(orient="records", force_ascii=False, indent=2)
+--------b64_content = base64.b64encode(json_str.encode("utf-8")).decode("utf-8")
+--------payload = {"message": "Cap nhat du lieu muc luc", "content": b64_content}
+--------if sha:
+------------payload["sha"] = sha
+--------resp_put = requests.put(url, headers=headers, json=payload, timeout=15)
+--------if resp_put.status_code in (200, 201):
+------------return True, "Đã lưu thành công"
+--------return False, f"Mã lỗi GitHub: {resp_put.status_code}"
+----except Exception as e:
+--------return False, str(e)
 
 def phan_tich_van_ban(full_text):
 ----lines = list((line.strip() for line in full_text.splitlines() if line.strip()))
@@ -131,7 +127,7 @@ with st.sidebar:
 ----if GITHUB_TOKEN:
 --------st.success("🟢 Đã bật tự động lưu (F5 không mất dữ liệu)")
 ----else:
---------st.warning("🟡 Chưa gắn GITHUB_TOKEN trong Secrets (F5 sẽ mất dữ liệu mới)")
+--------st.warning("🟡 Chưa gắn GITHUB_TOKEN trong Secrets")
 ----uploaded_excel = st.file_uploader("Tải lên file mục lục Excel/CSV có sẵn:", type=("xlsx", "csv"))
 ----if uploaded_excel is not None:
 --------loaded_df = pd.read_csv(uploaded_excel) if uploaded_excel.name.endswith(".csv") else pd.read_excel(uploaded_excel)
@@ -167,8 +163,11 @@ if st.button("🚀 Đọc chữ từ ảnh và điền vào bảng", type="prima
 --------if new_rows:
 ------------frames = list((st.session_state.df, pd.DataFrame(new_rows)))
 ------------st.session_state.df = tinh_toan_to_so(pd.concat(frames, ignore_index=True))
-------------luu_du_lieu_len_github(st.session_state.df)
-------------st.success(f"Đã đọc xong {len(new_rows)} văn bản và tự động lưu lại!")
+------------ok, msg = luu_du_lieu_len_github(st.session_state.df)
+------------if ok:
+----------------st.success(f"Đã đọc xong {len(new_rows)} văn bản và lưu đồng bộ lên GitHub!")
+------------else:
+----------------st.warning(f"Đã điền vào bảng nhưng chưa lưu được lên GitHub ({msg}).")
 st.subheader("2. Bảng Mục lục (Sửa trực tiếp trên bảng - Tự động lưu)")
 edited_df = st.data_editor(
 ----st.session_state.df,
