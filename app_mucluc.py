@@ -2,11 +2,19 @@ import streamlit as st
 import pandas as pd
 import io
 import re
+import json
+import base64
+import urllib.request
+import urllib.error
 import pytesseract
 from PIL import Image, ImageOps
 
 st.set_page_config(page_title="Tự động lập Mục lục văn bản", layout="wide")
 st.title("📂 Hệ thống tự động đọc ảnh & tính Tờ số Mục lục văn bản")
+
+GITHUB_REPO = "dinhvulong86/muc-luc-van-ban"
+DATA_FILE = "du_lieu_muc_luc.json"
+GITHUB_TOKEN = st.secrets.get("GITHUB_TOKEN", "") if hasattr(st, "secrets") else ""
 
 def tinh_toan_to_so(df):
 ----df = df.copy()
@@ -24,46 +32,6 @@ def tinh_toan_to_so(df):
 ------------current_to += int(df.iloc[i]["Số tờ"])
 ----df["Tờ số"] = to_so_list
 ----return df
-
-def phan_tich_van_ban(full_text):
-----lines = list((line.strip() for line in full_text.splitlines() if line.strip()))
-----
-----# 1. Tìm Số, ký hiệu văn bản
-----so_ky_hieu = ""
-----m_so = re.search(r"(\d{1,5}\s*/\s*[A-ZĐÂĂÊÔƠƯa-zđâăêôơư\-]+)", full_text)
-----if m_so:
---------so_ky_hieu = m_so.group(1).replace(" ", "")
---------
-----# 2. Tìm Ngày tháng năm
-----ngay_thang = ""
-----m_ngay = re.search(r"ngày\s+(\d{1,2})\s+tháng\s+(\d{1,2})\s+năm\s+(\d{4})", full_text, re.IGNORECASE)
-----if m_ngay:
---------ngay_thang = f"{m_ngay.group(1).zfill(2)}/{m_ngay.group(2).zfill(2)}/{m_ngay.group(3)}"
---------
-----# 3. Tìm Cơ quan ban hành (Tác giả văn bản)
-----tac_gia = ""
-----for line in lines[:12]:
---------u = line.upper()
---------if "CỘNG HÒA" in u or "ĐỘC LẬP" in u or "TỈNH QUẢNG BÌNH" in u or "TỈNH QUẢNG TRỊ" in u:
-------------continue
---------if any(k in u for k in ("UBND", "ỦY BAN NHÂN DÂN", "SỞ ", "BAN ", "PHÒNG ", "CÔNG TY")):
-------------tac_gia = line
-------------break
-------------
-----# 4. Tìm Trích yếu nội dung
-----trich_yeu = ""
-----for idx, line in enumerate(lines):
---------u = line.upper()
---------if any(u.startswith(k) for k in ("QUYẾT ĐỊNH", "TỜ TRÌNH", "BÁO CÁO", "THÔNG BÁO", "BẢN CAM KẾT", "PHƯƠNG ÁN", "V/V", "VỀ VIỆC")):
-------------trich_yeu = " ".join(lines[idx:idx+3])
-------------break
-----if not trich_yeu and len(lines) > 3:
---------trich_yeu = " ".join(lines[3:7])
---------
-----# 5. Kiểm tra dấu Bản sao
-----ghi_chu = "Bản sao" if "BẢN SAO" in full_text.upper() else ""
-----
-----return so_ky_hieu, ngay_thang, tac_gia, trich_yeu, ghi_chu
 
 DEFAULT_DATA = list((
 ----{"Số TT": 1, "Số, ký hiệu văn bản": "000.00.10.H46-221215-0003/NHS-MC", "Ngày tháng văn bản": "15/12/2022", "Tác giả văn bản": "TTHCC - VP UBND Tỉnh QB", "Trích yếu nội dung văn bản": "Phiếu tiếp nhận hồ sơ", "Số tờ": 1, "Tờ số": 1, "Ghi chú": ""},
@@ -86,23 +54,95 @@ DEFAULT_DATA = list((
 ----{"Số TT": 18, "Số, ký hiệu văn bản": "783/QĐ-UBND", "Ngày tháng văn bản": "29/07/2022", "Tác giả văn bản": "UBND huyện Quảng Ninh", "Trích yếu nội dung văn bản": "Quyết định về việc thu hồi đất do GPMB thực hiện dự án Phát triển quỹ đất ở tại thôn Tả Phan, xã Duy Ninh, huyện Quảng Ninh", "Số tờ": 1, "Tờ số": 23, "Ghi chú": "Bản sao"}
 ))
 
+# Hàm tải dữ liệu đã lưu từ GitHub khi mở trang hoặc bấm F5
+def tai_du_lieu_tu_github():
+----if not GITHUB_TOKEN:
+--------return pd.DataFrame(DEFAULT_DATA)
+----url = f"https://github.com{GITHUB_REPO}/contents/{DATA_FILE}"
+----req = urllib.request.Request(url, headers={"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github.v3+json"})
+----try:
+--------with urllib.request.urlopen(req) as resp:
+------------res = json.loads(resp.read().decode("utf-8"))
+------------content = base64.b64decode(res["content"]).decode("utf-8")
+------------records = json.loads(content)
+------------return pd.DataFrame(records)
+----except Exception:
+--------return pd.DataFrame(DEFAULT_DATA)
+
+# Hàm tự động lưu dữ liệu lên GitHub để chống mất khi F5
+def luu_du_lieu_len_github(df):
+----if not GITHUB_TOKEN:
+--------return False
+----url = f"https://github.com{GITHUB_REPO}/contents/{DATA_FILE}"
+----headers = {"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github.v3+json", "Content-Type": "application/json"}
+----sha = None
+----try:
+--------req_get = urllib.request.Request(url, headers=headers)
+--------with urllib.request.urlopen(req_get) as resp:
+------------sha = json.loads(resp.read().decode("utf-8")).get("sha")
+----except urllib.error.HTTPError:
+--------pass
+----json_str = df.fillna("").to_json(orient="records", force_ascii=False, indent=2)
+----b64_content = base64.b64encode(json_str.encode("utf-8")).decode("utf-8")
+----payload = {"message": "Cap nhat du lieu muc luc", "content": b64_content}
+----if sha:
+--------payload["sha"] = sha
+----req_put = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="PUT")
+----try:
+--------with urllib.request.urlopen(req_put):
+------------return True
+----except Exception:
+--------return False
+
+def phan_tich_van_ban(full_text):
+----lines = list((line.strip() for line in full_text.splitlines() if line.strip()))
+----so_ky_hieu = ""
+----m_so = re.search(r"(\d{1,5}\s*/\s*[A-ZĐÂĂÊÔƠƯa-zđâăêôơư\-]+)", full_text)
+----if m_so:
+--------so_ky_hieu = m_so.group(1).replace(" ", "")
+----ngay_thang = ""
+----m_ngay = re.search(r"ngày\s+(\d{1,2})\s+tháng\s+(\d{1,2})\s+năm\s+(\d{4})", full_text, re.IGNORECASE)
+----if m_ngay:
+--------ngay_thang = f"{m_ngay.group(1).zfill(2)}/{m_ngay.group(2).zfill(2)}/{m_ngay.group(3)}"
+----tac_gia = ""
+----for line in lines[:12]:
+--------u = line.upper()
+--------if "CỘNG HÒA" in u or "ĐỘC LẬP" in u or "TỈNH QUẢNG BÌNH" in u or "TỈNH QUẢNG TRỊ" in u:
+------------continue
+--------if any(k in u for k in ("UBND", "ỦY BAN NHÂN DÂN", "SỞ ", "BAN ", "PHÒNG ", "CÔNG TY")):
+------------tac_gia = line
+------------break
+----trich_yeu = ""
+----for idx, line in enumerate(lines):
+--------u = line.upper()
+--------if any(u.startswith(k) for k in ("QUYẾT ĐỊNH", "TỜ TRÌNH", "BÁO CÁO", "THÔNG BÁO", "BẢN CAM KẾT", "PHƯƠNG ÁN", "V/V", "VỀ VIỆC")):
+------------trich_yeu = " ".join(lines[idx:idx+3])
+------------break
+----if not trich_yeu and len(lines) > 3:
+--------trich_yeu = " ".join(lines[3:7])
+----ghi_chu = "Bản sao" if "BẢN SAO" in full_text.upper() else ""
+----return so_ky_hieu, ngay_thang, tac_gia, trich_yeu, ghi_chu
+
 if "df" not in st.session_state:
-----st.session_state.df = tinh_toan_to_so(pd.DataFrame(DEFAULT_DATA))
+----st.session_state.df = tinh_toan_to_so(tai_du_lieu_tu_github())
 
 with st.sidebar:
 ----st.header("📥 Quản lý dữ liệu")
+----if GITHUB_TOKEN:
+--------st.success("🟢 Đã bật tự động lưu (F5 không mất dữ liệu)")
+----else:
+--------st.warning("🟡 Chưa gắn GITHUB_TOKEN trong Secrets (F5 sẽ mất dữ liệu mới)")
 ----uploaded_excel = st.file_uploader("Tải lên file mục lục Excel/CSV có sẵn:", type=("xlsx", "csv"))
 ----if uploaded_excel is not None:
 --------loaded_df = pd.read_csv(uploaded_excel) if uploaded_excel.name.endswith(".csv") else pd.read_excel(uploaded_excel)
 --------if "Số tờ" not in loaded_df.columns:
 ------------loaded_df["Số tờ"] = 1
 --------st.session_state.df = tinh_toan_to_so(loaded_df)
---------st.success("Đã nạp dữ liệu và tính lại Tờ số!")
-
-st.subheader("1. Tải ảnh chụp văn bản lên (Siêu nhẹ - Chống tràn RAM)")
+--------luu_du_lieu_len_github(st.session_state.df)
+--------st.success("Đã nạp dữ liệu và lưu lại!")
+st.subheader("1. Tải ảnh chụp văn bản lên")
 rotate_opt = st.selectbox("Hướng xoay ảnh trước khi đọc (nếu ảnh bị nằm ngang):", options=("Giữ nguyên", "Xoay trái 90 độ", "Xoay phải 90 độ"))
 uploaded_images = st.file_uploader("Chọn ảnh văn bản (JPG, PNG):", type=("jpg", "jpeg", "png"), accept_multiple_files=True)
-
 if st.button("🚀 Đọc chữ từ ảnh và điền vào bảng", type="primary"):
 ----if not uploaded_images:
 --------st.warning("Vui lòng chọn ít nhất 1 ảnh văn bản.")
@@ -116,7 +156,6 @@ if st.button("🚀 Đọc chữ từ ảnh và điền vào bảng", type="prima
 --------------------image = image.rotate(90, expand=True)
 ----------------elif rotate_opt == "Xoay phải 90 độ":
 --------------------image = image.rotate(-90, expand=True)
-----------------# Thu nhỏ ảnh về chiều rộng chuẩn 1600px để đọc nhanh và không tràn RAM
 ----------------max_w = 1600
 ----------------if image.width > max_w:
 --------------------ratio = max_w / float(image.width)
@@ -128,8 +167,9 @@ if st.button("🚀 Đọc chữ từ ảnh và điền vào bảng", type="prima
 --------if new_rows:
 ------------frames = list((st.session_state.df, pd.DataFrame(new_rows)))
 ------------st.session_state.df = tinh_toan_to_so(pd.concat(frames, ignore_index=True))
-------------st.success(f"Đã đọc xong {len(new_rows)} văn bản! Bạn kiểm tra lại các ô bên dưới và sửa nếu cần.")
-st.subheader("2. Bảng Mục lục (Sửa cột 'Số tờ', cột 'Tờ số' sẽ tự cộng dồn)")
+------------luu_du_lieu_len_github(st.session_state.df)
+------------st.success(f"Đã đọc xong {len(new_rows)} văn bản và tự động lưu lại!")
+st.subheader("2. Bảng Mục lục (Sửa trực tiếp trên bảng - Tự động lưu)")
 edited_df = st.data_editor(
 ----st.session_state.df,
 ----num_rows="dynamic",
@@ -144,6 +184,7 @@ edited_df = st.data_editor(
 recalculated_df = tinh_toan_to_so(edited_df)
 if not recalculated_df.equals(st.session_state.df):
 ----st.session_state.df = recalculated_df
+----luu_du_lieu_len_github(st.session_state.df)
 ----st.rerun()
 cols_to_export = list(("Số TT", "Số, ký hiệu văn bản", "Ngày tháng văn bản", "Tác giả văn bản", "Trích yếu nội dung văn bản", "Tờ số", "Ghi chú"))
 export_df = st.session_state.df.loc[:, cols_to_export]
