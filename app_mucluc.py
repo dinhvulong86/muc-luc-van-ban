@@ -61,7 +61,9 @@ default_key = st.secrets.get("GEMINI_API_KEY", "") if hasattr(st, "secrets") els
 
 with st.sidebar:
 ----st.header("⚙️ Cấu hình hệ thống")
-----api_key = st.text_input("Nhập Gemini API Key:", value=default_key, type="password")
+----raw_key = st.text_input("Nhập Gemini API Key:", value=default_key, type="password")
+----api_key = raw_key.strip() if raw_key else ""
+----model_name = st.selectbox("Chọn mô hình AI:", options=("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"), index=0)
 ----st.divider()
 ----st.subheader("📥 Nạp file Excel/CSV có sẵn")
 ----uploaded_excel = st.file_uploader("Tải lên file mục lục cũ:", type=("xlsx", "csv"))
@@ -81,26 +83,29 @@ if st.button("🚀 Trích xuất và điền vào bảng", type="primary"):
 ----elif not uploaded_images:
 --------st.warning("Vui lòng chọn ít nhất 1 ảnh văn bản.")
 ----else:
---------client = genai.Client(api_key=api_key)
---------progress_bar = st.progress(0)
---------new_rows = list()
---------prompt = "Bạn là chuyên viên văn thư lưu trữ hành chính Việt Nam. Đọc ảnh văn bản (tự xoay đúng chiều) và trích xuất: 1. Số ký hiệu văn bản (chú ý số viết tay). 2. Ngày tháng DD/MM/YYYY. 3. Cơ quan ban hành / Tác giả văn bản. 4. Trích yếu nội dung văn bản. 5. Ghi chú: Bản sao nếu có dấu đỏ BẢN SAO, ngược lại để trống."
---------for idx, img_file in enumerate(uploaded_images):
-------------with st.spinner(f"Đang đọc ảnh {idx + 1}/{len(uploaded_images)}: {img_file.name}..."):
-----------------image = Image.open(img_file)
-----------------payload = list((image, prompt))
-----------------response = client.models.generate_content(
---------------------model="gemini-2.5-flash",
---------------------contents=payload,
---------------------config=types.GenerateContentConfig(response_mime_type="application/json", response_schema=VanBan, temperature=0.1)
-----------------)
-----------------vb = response.parsed
-----------------new_rows.append({"Số TT": 0, "Số, ký hiệu văn bản": vb.so_ky_hieu, "Ngày tháng văn bản": vb.ngay_thang, "Tác giả văn bản": vb.tac_gia, "Trích yếu nội dung văn bản": vb.trich_yeu, "Số tờ": 1, "Tờ số": 0, "Ghi chú": vb.ghi_chu})
-------------progress_bar.progress((idx + 1) / len(uploaded_images))
---------if new_rows:
-------------frames = list((st.session_state.df, pd.DataFrame(new_rows)))
-------------st.session_state.df = tinh_toan_to_so(pd.concat(frames, ignore_index=True))
-------------st.success(f"Đã thêm {len(new_rows)} văn bản và tự động cộng dồn Tờ số!")
+--------try:
+------------client = genai.Client(api_key=api_key)
+------------progress_bar = st.progress(0)
+------------new_rows = list()
+------------prompt = "Bạn là chuyên viên văn thư lưu trữ hành chính Việt Nam. Đọc ảnh văn bản (tự xoay đúng chiều) và trích xuất: 1. Số ký hiệu văn bản (chú ý số viết tay). 2. Ngày tháng DD/MM/YYYY. 3. Cơ quan ban hành / Tác giả văn bản. 4. Trích yếu nội dung văn bản. 5. Ghi chú: Bản sao nếu có dấu đỏ BẢN SAO, ngược lại để trống."
+------------for idx, img_file in enumerate(uploaded_images):
+----------------with st.spinner(f"Đang đọc ảnh {idx + 1}/{len(uploaded_images)}: {img_file.name}..."):
+--------------------image = Image.open(img_file)
+--------------------payload = list((image, prompt))
+--------------------response = client.models.generate_content(
+------------------------model=model_name,
+------------------------contents=payload,
+------------------------config=types.GenerateContentConfig(response_mime_type="application/json", response_schema=VanBan, temperature=0.1)
+--------------------)
+--------------------vb = response.parsed
+--------------------new_rows.append({"Số TT": 0, "Số, ký hiệu văn bản": vb.so_ky_hieu, "Ngày tháng văn bản": vb.ngay_thang, "Tác giả văn bản": vb.tac_gia, "Trích yếu nội dung văn bản": vb.trich_yeu, "Số tờ": 1, "Tờ số": 0, "Ghi chú": vb.ghi_chu})
+----------------progress_bar.progress((idx + 1) / len(uploaded_images))
+------------if new_rows:
+----------------frames = list((st.session_state.df, pd.DataFrame(new_rows)))
+----------------st.session_state.df = tinh_toan_to_so(pd.concat(frames, ignore_index=True))
+----------------st.success(f"Đã thêm {len(new_rows)} văn bản và tự động cộng dồn Tờ số!")
+--------except Exception as e:
+------------st.error(f"Chi tiết lỗi từ Google API: {e}")
 
 st.subheader("2. Bảng Mục lục (Sửa cột 'Số tờ', cột 'Tờ số' sẽ tự cộng dồn)")
 edited_df = st.data_editor(
@@ -114,12 +119,10 @@ edited_df = st.data_editor(
 --------"Tờ số": st.column_config.NumberColumn("Tờ số (Tự cộng)")
 ----}
 )
-
 recalculated_df = tinh_toan_to_so(edited_df)
 if not recalculated_df.equals(st.session_state.df):
 ----st.session_state.df = recalculated_df
 ----st.rerun()
-
 cols_to_export = list(("Số TT", "Số, ký hiệu văn bản", "Ngày tháng văn bản", "Tác giả văn bản", "Trích yếu nội dung văn bản", "Tờ số", "Ghi chú"))
 export_df = st.session_state.df.loc[:, cols_to_export]
 buffer = io.BytesIO()
