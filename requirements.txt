@@ -4,3 +4,4 @@ openpyxl
 xlsxwriter
 pillow
 pytesseract
+st-gsheets-connection
