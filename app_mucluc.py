@@ -2,19 +2,12 @@ import streamlit as st
 import pandas as pd
 import io
 import re
-import json
-import base64
-import requests
 import pytesseract
 from PIL import Image, ImageOps
+from streamlit_gsheets import GSheetsConnection
 
 st.set_page_config(page_title="Tự động lập Mục lục văn bản", layout="wide")
 st.title("📂 Hệ thống tự động đọc ảnh & tính Tờ số Mục lục văn bản")
-
-GITHUB_REPO = "dinhvulong86/muc-luc-van-ban"
-DATA_FILE = "du_lieu_muc_luc.json"
-raw_token = st.secrets.get("GITHUB_TOKEN", "") if hasattr(st, "secrets") else ""
-GITHUB_TOKEN = raw_token.strip() if raw_token else ""
 
 def tinh_toan_to_so(df):
 ----df = df.copy()
@@ -54,39 +47,21 @@ DEFAULT_DATA = list((
 ----{"Số TT": 18, "Số, ký hiệu văn bản": "783/QĐ-UBND", "Ngày tháng văn bản": "29/07/2022", "Tác giả văn bản": "UBND huyện Quảng Ninh", "Trích yếu nội dung văn bản": "Quyết định về việc thu hồi đất do GPMB thực hiện dự án Phát triển quỹ đất ở tại thôn Tả Phan, xã Duy Ninh, huyện Quảng Ninh", "Số tờ": 1, "Tờ số": 23, "Ghi chú": "Bản sao"}
 ))
 
-def tai_du_lieu_tu_github():
-----if not GITHUB_TOKEN:
---------return pd.DataFrame(DEFAULT_DATA)
-----url = f"https://github.com{GITHUB_REPO}/contents/{DATA_FILE}"
-----headers = {"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github.v3+json"}
+conn = st.connection("gsheets", type=GSheetsConnection)
+
+def tai_du_lieu_gsheets():
 ----try:
---------resp = requests.get(url, headers=headers, timeout=10)
---------if resp.status_code == 200:
-------------content = base64.b64decode(resp.json().get("content", "")).decode("utf-8")
-------------return pd.DataFrame(json.loads(content))
+--------df_sheet = conn.read(ttl=0)
+--------if df_sheet is not None and not df_sheet.empty and "Số TT" in df_sheet.columns:
+------------return df_sheet.fillna("")
 ----except Exception:
 --------pass
 ----return pd.DataFrame(DEFAULT_DATA)
 
-def luu_du_lieu_len_github(df):
-----if not GITHUB_TOKEN:
---------return False, "Chưa có Token"
-----url = f"https://github.com{GITHUB_REPO}/contents/{DATA_FILE}"
-----headers = {"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github.v3+json"}
+def luu_du_lieu_gsheets(df):
 ----try:
---------sha = None
---------resp_get = requests.get(url, headers=headers, timeout=10)
---------if resp_get.status_code == 200:
-------------sha = resp_get.json().get("sha")
---------json_str = df.fillna("").to_json(orient="records", force_ascii=False, indent=2)
---------b64_content = base64.b64encode(json_str.encode("utf-8")).decode("utf-8")
---------payload = {"message": "Cap nhat du lieu muc luc", "content": b64_content}
---------if sha:
-------------payload["sha"] = sha
---------resp_put = requests.put(url, headers=headers, json=payload, timeout=15)
---------if resp_put.status_code in (200, 201):
-------------return True, "Đã lưu thành công"
---------return False, f"Mã lỗi GitHub: {resp_put.status_code}"
+--------conn.update(data=df.fillna(""))
+--------return True, "Đã lưu lên Google Sheets"
 ----except Exception as e:
 --------return False, str(e)
 
@@ -120,32 +95,35 @@ def phan_tich_van_ban(full_text):
 ----return so_ky_hieu, ngay_thang, tac_gia, trich_yeu, ghi_chu
 
 if "df" not in st.session_state:
-----st.session_state.df = tinh_toan_to_so(tai_du_lieu_tu_github())
+----st.session_state.df = tinh_toan_to_so(tai_du_lieu_gsheets())
 
 with st.sidebar:
 ----st.header("📥 Quản lý dữ liệu")
-----if GITHUB_TOKEN:
---------st.success("🟢 Đã bật tự động lưu (F5 không mất dữ liệu)")
-----else:
---------st.warning("🟡 Chưa gắn GITHUB_TOKEN trong Secrets")
+----st.info("☁️ Dữ liệu tự động đồng bộ với Google Sheets")
+----if st.button("💾 Lưu ngay lên Google Sheets"):
+--------ok, msg = luu_du_lieu_gsheets(st.session_state.df)
+--------if ok:
+------------st.success("✅ Đã lưu thành công!")
+--------else:
+------------st.error(f"Lỗi lưu: {msg}")
+----st.divider()
 ----uploaded_excel = st.file_uploader("Tải lên file mục lục Excel/CSV có sẵn:", type=("xlsx", "csv"))
 ----if uploaded_excel is not None:
 --------if uploaded_excel.name.endswith(".csv"):
 ------------loaded_df = pd.read_csv(uploaded_excel)
 --------else:
-------------# Tự động kiểm tra xem file Excel có dòng tiêu đề 'MỤC LỤC VĂN BẢN' ở trên cùng không
 ------------temp_df = pd.read_excel(uploaded_excel)
-------------if "Số TT" not in temp_df.columns:
-----------------loaded_df = pd.read_excel(uploaded_excel, skiprows=2)
-------------else:
-----------------loaded_df = temp_df
+------------loaded_df = pd.read_excel(uploaded_excel, skiprows=2) if "Số TT" not in temp_df.columns else temp_df
 --------if "Số tờ" not in loaded_df.columns:
 ------------loaded_df["Số tờ"] = 1
 --------st.session_state.df = tinh_toan_to_so(loaded_df)
---------st.success("Đã nạp lại toàn bộ dữ liệu từ file Excel!")
+--------luu_du_lieu_gsheets(st.session_state.df)
+--------st.success("Đã nạp dữ liệu và đồng bộ lên Google Sheets!")
+
 st.subheader("1. Tải ảnh chụp văn bản lên")
 rotate_opt = st.selectbox("Hướng xoay ảnh trước khi đọc (nếu ảnh bị nằm ngang):", options=("Giữ nguyên", "Xoay trái 90 độ", "Xoay phải 90 độ"))
 uploaded_images = st.file_uploader("Chọn ảnh văn bản (JPG, PNG):", type=("jpg", "jpeg", "png"), accept_multiple_files=True)
+
 if st.button("🚀 Đọc chữ từ ảnh và điền vào bảng", type="primary"):
 ----if not uploaded_images:
 --------st.warning("Vui lòng chọn ít nhất 1 ảnh văn bản.")
@@ -170,11 +148,11 @@ if st.button("🚀 Đọc chữ từ ảnh và điền vào bảng", type="prima
 --------if new_rows:
 ------------frames = list((st.session_state.df, pd.DataFrame(new_rows)))
 ------------st.session_state.df = tinh_toan_to_so(pd.concat(frames, ignore_index=True))
-------------ok, msg = luu_du_lieu_len_github(st.session_state.df)
+------------ok, msg = luu_du_lieu_gsheets(st.session_state.df)
 ------------if ok:
-----------------st.success(f"Đã đọc xong {len(new_rows)} văn bản và lưu đồng bộ lên GitHub!")
+----------------st.success(f"Đã đọc xong {len(new_rows)} văn bản và tự động lưu lên Google Sheets!")
 ------------else:
-----------------st.warning(f"Đã điền vào bảng nhưng chưa lưu được lên GitHub ({msg}).")
+----------------st.warning(f"Đã điền vào bảng nhưng chưa lưu được ({msg}).")
 st.subheader("2. Bảng Mục lục (Sửa trực tiếp trên bảng - Tự động lưu)")
 edited_df = st.data_editor(
 ----st.session_state.df,
@@ -190,7 +168,7 @@ edited_df = st.data_editor(
 recalculated_df = tinh_toan_to_so(edited_df)
 if not recalculated_df.equals(st.session_state.df):
 ----st.session_state.df = recalculated_df
-----luu_du_lieu_len_github(st.session_state.df)
+----luu_du_lieu_gsheets(st.session_state.df)
 ----st.rerun()
 cols_to_export = list(("Số TT", "Số, ký hiệu văn bản", "Ngày tháng văn bản", "Tác giả văn bản", "Trích yếu nội dung văn bản", "Tờ số", "Ghi chú"))
 export_df = st.session_state.df.loc[:, cols_to_export]
