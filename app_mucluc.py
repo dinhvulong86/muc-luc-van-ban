@@ -1,18 +1,12 @@
 import streamlit as st
 import pandas as pd
-import numpy as np
 import io
 import re
-import easyocr
+import pytesseract
 from PIL import Image, ImageOps
 
 st.set_page_config(page_title="Tự động lập Mục lục văn bản", layout="wide")
-st.title("📂 Hệ thống tự động đọc ảnh & tính Tờ số Mục lục văn bản (Chạy độc lập)")
-
-# Khởi tạo bộ đọc chữ tiếng Việt (chỉ tải mô hình 1 lần đầu tiên)
-@st.cache_resource
-def load_ocr_reader():
-----return easyocr.Reader(list(("vi", "en")), gpu=False)
+st.title("📂 Hệ thống tự động đọc ảnh & tính Tờ số Mục lục văn bản")
 
 def tinh_toan_to_so(df):
 ----df = df.copy()
@@ -31,11 +25,10 @@ def tinh_toan_to_so(df):
 ----df["Tờ số"] = to_so_list
 ----return df
 
-# Hàm phân tích văn bản tiếng Việt trích xuất từ ảnh
-def phan_tich_van_ban(lines):
-----full_text = "\n".join(lines)
+def phan_tich_van_ban(full_text):
+----lines = list((line.strip() for line in full_text.splitlines() if line.strip()))
 ----
-----# 1. Tìm Số, ký hiệu văn bản (ví dụ: 783/QĐ-UBND, 4330/TB-STC, 2413/STNMT-QLĐĐ)
+----# 1. Tìm Số, ký hiệu văn bản
 ----so_ky_hieu = ""
 ----m_so = re.search(r"(\d{1,5}\s*/\s*[A-ZĐÂĂÊÔƠƯa-zđâăêôơư\-]+)", full_text)
 ----if m_so:
@@ -49,12 +42,12 @@ def phan_tich_van_ban(lines):
 --------
 ----# 3. Tìm Cơ quan ban hành (Tác giả văn bản)
 ----tac_gia = ""
-----for line in lines[:10]:
+----for line in lines[:12]:
 --------u = line.upper()
 --------if "CỘNG HÒA" in u or "ĐỘC LẬP" in u or "TỈNH QUẢNG BÌNH" in u or "TỈNH QUẢNG TRỊ" in u:
 ------------continue
 --------if any(k in u for k in ("UBND", "ỦY BAN NHÂN DÂN", "SỞ ", "BAN ", "PHÒNG ", "CÔNG TY")):
-------------tac_gia = line.strip()
+------------tac_gia = line
 ------------break
 ------------
 ----# 4. Tìm Trích yếu nội dung
@@ -64,7 +57,7 @@ def phan_tich_van_ban(lines):
 --------if any(u.startswith(k) for k in ("QUYẾT ĐỊNH", "TỜ TRÌNH", "BÁO CÁO", "THÔNG BÁO", "BẢN CAM KẾT", "PHƯƠNG ÁN", "V/V", "VỀ VIỆC")):
 ------------trich_yeu = " ".join(lines[idx:idx+3])
 ------------break
-----if not trich_yeu:
+----if not trich_yeu and len(lines) > 3:
 --------trich_yeu = " ".join(lines[3:7])
 --------
 ----# 5. Kiểm tra dấu Bản sao
@@ -106,28 +99,30 @@ with st.sidebar:
 --------st.session_state.df = tinh_toan_to_so(loaded_df)
 --------st.success("Đã nạp dữ liệu và tính lại Tờ số!")
 
-st.subheader("1. Tải ảnh chụp văn bản lên (Không cần API Google)")
-rotate_opt = st.selectbox("Hướng xoay ảnh trước khi đọc (nếu ảnh chụp bị nằm ngang):", options=("Giữ nguyên", "Xoay trái 90 độ", "Xoay phải 90 độ"))
+st.subheader("1. Tải ảnh chụp văn bản lên (Siêu nhẹ - Chống tràn RAM)")
+rotate_opt = st.selectbox("Hướng xoay ảnh trước khi đọc (nếu ảnh bị nằm ngang):", options=("Giữ nguyên", "Xoay trái 90 độ", "Xoay phải 90 độ"))
 uploaded_images = st.file_uploader("Chọn ảnh văn bản (JPG, PNG):", type=("jpg", "jpeg", "png"), accept_multiple_files=True)
 
 if st.button("🚀 Đọc chữ từ ảnh và điền vào bảng", type="primary"):
 ----if not uploaded_images:
 --------st.warning("Vui lòng chọn ít nhất 1 ảnh văn bản.")
 ----else:
---------with st.spinner("Đang khởi tạo bộ đọc tiếng Việt (lần đầu mất khoảng 20 giây)..."):
-------------reader = load_ocr_reader()
 --------progress_bar = st.progress(0)
 --------new_rows = list()
 --------for idx, img_file in enumerate(uploaded_images):
 ------------with st.spinner(f"Đang quét chữ ảnh {idx + 1}/{len(uploaded_images)}: {img_file.name}..."):
-----------------image = ImageOps.exif_transpose(Image.open(img_file)).convert("RGB")
+----------------image = ImageOps.exif_transpose(Image.open(img_file)).convert("L")
 ----------------if rotate_opt == "Xoay trái 90 độ":
 --------------------image = image.rotate(90, expand=True)
 ----------------elif rotate_opt == "Xoay phải 90 độ":
 --------------------image = image.rotate(-90, expand=True)
-----------------img_np = np.array(image)
-----------------lines = reader.readtext(img_np, detail=0, paragraph=True)
-----------------so_kh, ngay_th, tac_gia, trich_yeu, ghi_chu = phan_tich_van_ban(lines)
+----------------# Thu nhỏ ảnh về chiều rộng chuẩn 1600px để đọc nhanh và không tràn RAM
+----------------max_w = 1600
+----------------if image.width > max_w:
+--------------------ratio = max_w / float(image.width)
+--------------------image = image.resize((max_w, int(float(image.height) * ratio)), Image.Resampling.LANCZOS)
+----------------full_text = pytesseract.image_to_string(image, lang="vie")
+----------------so_kh, ngay_th, tac_gia, trich_yeu, ghi_chu = phan_tich_van_ban(full_text)
 ----------------new_rows.append({"Số TT": 0, "Số, ký hiệu văn bản": so_kh, "Ngày tháng văn bản": ngay_th, "Tác giả văn bản": tac_gia, "Trích yếu nội dung văn bản": trich_yeu, "Số tờ": 1, "Tờ số": 0, "Ghi chú": ghi_chu})
 ------------progress_bar.progress((idx + 1) / len(uploaded_images))
 --------if new_rows:
