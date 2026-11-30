@@ -130,12 +130,19 @@ with st.sidebar:
 --------st.warning("🟡 Chưa gắn GITHUB_TOKEN trong Secrets")
 ----uploaded_excel = st.file_uploader("Tải lên file mục lục Excel/CSV có sẵn:", type=("xlsx", "csv"))
 ----if uploaded_excel is not None:
---------loaded_df = pd.read_csv(uploaded_excel) if uploaded_excel.name.endswith(".csv") else pd.read_excel(uploaded_excel)
+--------if uploaded_excel.name.endswith(".csv"):
+------------loaded_df = pd.read_csv(uploaded_excel)
+--------else:
+------------# Tự động kiểm tra xem file Excel có dòng tiêu đề 'MỤC LỤC VĂN BẢN' ở trên cùng không
+------------temp_df = pd.read_excel(uploaded_excel)
+------------if "Số TT" not in temp_df.columns:
+----------------loaded_df = pd.read_excel(uploaded_excel, skiprows=2)
+------------else:
+----------------loaded_df = temp_df
 --------if "Số tờ" not in loaded_df.columns:
 ------------loaded_df["Số tờ"] = 1
 --------st.session_state.df = tinh_toan_to_so(loaded_df)
---------luu_du_lieu_len_github(st.session_state.df)
---------st.success("Đã nạp dữ liệu và lưu lại!")
+--------st.success("Đã nạp lại toàn bộ dữ liệu từ file Excel!")
 st.subheader("1. Tải ảnh chụp văn bản lên")
 rotate_opt = st.selectbox("Hướng xoay ảnh trước khi đọc (nếu ảnh bị nằm ngang):", options=("Giữ nguyên", "Xoay trái 90 độ", "Xoay phải 90 độ"))
 uploaded_images = st.file_uploader("Chọn ảnh văn bản (JPG, PNG):", type=("jpg", "jpeg", "png"), accept_multiple_files=True)
