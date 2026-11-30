@@ -1,20 +1,18 @@
 import streamlit as st
 import pandas as pd
+import numpy as np
 import io
-from PIL import Image
-from google import genai
-from google.genai import types
-from pydantic import BaseModel, Field
+import re
+import easyocr
+from PIL import Image, ImageOps
 
 st.set_page_config(page_title="Tự động lập Mục lục văn bản", layout="wide")
-st.title("📂 Hệ thống tự động trích xuất ảnh & tính Tờ số Mục lục văn bản")
+st.title("📂 Hệ thống tự động đọc ảnh & tính Tờ số Mục lục văn bản (Chạy độc lập)")
 
-class VanBan(BaseModel):
-----so_ky_hieu: str = Field(description="Số, ký hiệu văn bản")
-----ngay_thang: str = Field(description="Ngày tháng DD/MM/YYYY")
-----tac_gia: str = Field(description="Tác giả văn bản")
-----trich_yeu: str = Field(description="Trích yếu nội dung")
-----ghi_chu: str = Field(description="Bản sao hoặc để trống")
+# Khởi tạo bộ đọc chữ tiếng Việt (chỉ tải mô hình 1 lần đầu tiên)
+@st.cache_resource
+def load_ocr_reader():
+----return easyocr.Reader(list(("vi", "en")), gpu=False)
 
 def tinh_toan_to_so(df):
 ----df = df.copy()
@@ -32,6 +30,47 @@ def tinh_toan_to_so(df):
 ------------current_to += int(df.iloc[i]["Số tờ"])
 ----df["Tờ số"] = to_so_list
 ----return df
+
+# Hàm phân tích văn bản tiếng Việt trích xuất từ ảnh
+def phan_tich_van_ban(lines):
+----full_text = "\n".join(lines)
+----
+----# 1. Tìm Số, ký hiệu văn bản (ví dụ: 783/QĐ-UBND, 4330/TB-STC, 2413/STNMT-QLĐĐ)
+----so_ky_hieu = ""
+----m_so = re.search(r"(\d{1,5}\s*/\s*[A-ZĐÂĂÊÔƠƯa-zđâăêôơư\-]+)", full_text)
+----if m_so:
+--------so_ky_hieu = m_so.group(1).replace(" ", "")
+--------
+----# 2. Tìm Ngày tháng năm
+----ngay_thang = ""
+----m_ngay = re.search(r"ngày\s+(\d{1,2})\s+tháng\s+(\d{1,2})\s+năm\s+(\d{4})", full_text, re.IGNORECASE)
+----if m_ngay:
+--------ngay_thang = f"{m_ngay.group(1).zfill(2)}/{m_ngay.group(2).zfill(2)}/{m_ngay.group(3)}"
+--------
+----# 3. Tìm Cơ quan ban hành (Tác giả văn bản)
+----tac_gia = ""
+----for line in lines[:10]:
+--------u = line.upper()
+--------if "CỘNG HÒA" in u or "ĐỘC LẬP" in u or "TỈNH QUẢNG BÌNH" in u or "TỈNH QUẢNG TRỊ" in u:
+------------continue
+--------if any(k in u for k in ("UBND", "ỦY BAN NHÂN DÂN", "SỞ ", "BAN ", "PHÒNG ", "CÔNG TY")):
+------------tac_gia = line.strip()
+------------break
+------------
+----# 4. Tìm Trích yếu nội dung
+----trich_yeu = ""
+----for idx, line in enumerate(lines):
+--------u = line.upper()
+--------if any(u.startswith(k) for k in ("QUYẾT ĐỊNH", "TỜ TRÌNH", "BÁO CÁO", "THÔNG BÁO", "BẢN CAM KẾT", "PHƯƠNG ÁN", "V/V", "VỀ VIỆC")):
+------------trich_yeu = " ".join(lines[idx:idx+3])
+------------break
+----if not trich_yeu:
+--------trich_yeu = " ".join(lines[3:7])
+--------
+----# 5. Kiểm tra dấu Bản sao
+----ghi_chu = "Bản sao" if "BẢN SAO" in full_text.upper() else ""
+----
+----return so_ky_hieu, ngay_thang, tac_gia, trich_yeu, ghi_chu
 
 DEFAULT_DATA = list((
 ----{"Số TT": 1, "Số, ký hiệu văn bản": "000.00.10.H46-221215-0003/NHS-MC", "Ngày tháng văn bản": "15/12/2022", "Tác giả văn bản": "TTHCC - VP UBND Tỉnh QB", "Trích yếu nội dung văn bản": "Phiếu tiếp nhận hồ sơ", "Số tờ": 1, "Tờ số": 1, "Ghi chú": ""},
@@ -57,16 +96,9 @@ DEFAULT_DATA = list((
 if "df" not in st.session_state:
 ----st.session_state.df = tinh_toan_to_so(pd.DataFrame(DEFAULT_DATA))
 
-default_key = st.secrets.get("GEMINI_API_KEY", "") if hasattr(st, "secrets") else ""
-
 with st.sidebar:
-----st.header("⚙️ Cấu hình hệ thống")
-----raw_key = st.text_input("Nhập Gemini API Key:", value=default_key, type="password")
-----api_key = raw_key.strip() if raw_key else ""
-----model_name = st.selectbox("Chọn mô hình AI:", options=("gemini-3.8-flash", "gemini-3.8-flash-lite", "gemini-3.0-flash"), index=0)
-----st.divider()
-----st.subheader("📥 Nạp file Excel/CSV có sẵn")
-----uploaded_excel = st.file_uploader("Tải lên file mục lục cũ:", type=("xlsx", "csv"))
+----st.header("📥 Quản lý dữ liệu")
+----uploaded_excel = st.file_uploader("Tải lên file mục lục Excel/CSV có sẵn:", type=("xlsx", "csv"))
 ----if uploaded_excel is not None:
 --------loaded_df = pd.read_csv(uploaded_excel) if uploaded_excel.name.endswith(".csv") else pd.read_excel(uploaded_excel)
 --------if "Số tờ" not in loaded_df.columns:
@@ -74,39 +106,34 @@ with st.sidebar:
 --------st.session_state.df = tinh_toan_to_so(loaded_df)
 --------st.success("Đã nạp dữ liệu và tính lại Tờ số!")
 
-st.subheader("1. Tải ảnh chụp văn bản lên để tự động điền nối tiếp")
+st.subheader("1. Tải ảnh chụp văn bản lên (Không cần API Google)")
+rotate_opt = st.selectbox("Hướng xoay ảnh trước khi đọc (nếu ảnh chụp bị nằm ngang):", options=("Giữ nguyên", "Xoay trái 90 độ", "Xoay phải 90 độ"))
 uploaded_images = st.file_uploader("Chọn ảnh văn bản (JPG, PNG):", type=("jpg", "jpeg", "png"), accept_multiple_files=True)
 
-if st.button("🚀 Trích xuất và điền vào bảng", type="primary"):
-----if not api_key:
---------st.error("Vui lòng nhập Gemini API Key ở thanh bên trái.")
-----elif not uploaded_images:
+if st.button("🚀 Đọc chữ từ ảnh và điền vào bảng", type="primary"):
+----if not uploaded_images:
 --------st.warning("Vui lòng chọn ít nhất 1 ảnh văn bản.")
 ----else:
---------try:
-------------client = genai.Client(api_key=api_key)
-------------progress_bar = st.progress(0)
-------------new_rows = list()
-------------prompt = "Bạn là chuyên viên văn thư lưu trữ hành chính Việt Nam. Đọc ảnh văn bản (tự xoay đúng chiều) và trích xuất: 1. Số ký hiệu văn bản (chú ý số viết tay). 2. Ngày tháng DD/MM/YYYY. 3. Cơ quan ban hành / Tác giả văn bản. 4. Trích yếu nội dung văn bản. 5. Ghi chú: Bản sao nếu có dấu đỏ BẢN SAO, ngược lại để trống."
-------------for idx, img_file in enumerate(uploaded_images):
-----------------with st.spinner(f"Đang đọc ảnh {idx + 1}/{len(uploaded_images)}: {img_file.name}..."):
---------------------image = Image.open(img_file)
---------------------payload = list((image, prompt))
---------------------response = client.models.generate_content(
-------------------------model=model_name,
-------------------------contents=payload,
-------------------------config=types.GenerateContentConfig(response_mime_type="application/json", response_schema=VanBan, temperature=0.1)
---------------------)
---------------------vb = response.parsed
---------------------new_rows.append({"Số TT": 0, "Số, ký hiệu văn bản": vb.so_ky_hieu, "Ngày tháng văn bản": vb.ngay_thang, "Tác giả văn bản": vb.tac_gia, "Trích yếu nội dung văn bản": vb.trich_yeu, "Số tờ": 1, "Tờ số": 0, "Ghi chú": vb.ghi_chu})
-----------------progress_bar.progress((idx + 1) / len(uploaded_images))
-------------if new_rows:
-----------------frames = list((st.session_state.df, pd.DataFrame(new_rows)))
-----------------st.session_state.df = tinh_toan_to_so(pd.concat(frames, ignore_index=True))
-----------------st.success(f"Đã thêm {len(new_rows)} văn bản và tự động cộng dồn Tờ số!")
---------except Exception as e:
-------------st.error(f"Chi tiết lỗi từ Google API: {e}")
-
+--------with st.spinner("Đang khởi tạo bộ đọc tiếng Việt (lần đầu mất khoảng 20 giây)..."):
+------------reader = load_ocr_reader()
+--------progress_bar = st.progress(0)
+--------new_rows = list()
+--------for idx, img_file in enumerate(uploaded_images):
+------------with st.spinner(f"Đang quét chữ ảnh {idx + 1}/{len(uploaded_images)}: {img_file.name}..."):
+----------------image = ImageOps.exif_transpose(Image.open(img_file)).convert("RGB")
+----------------if rotate_opt == "Xoay trái 90 độ":
+--------------------image = image.rotate(90, expand=True)
+----------------elif rotate_opt == "Xoay phải 90 độ":
+--------------------image = image.rotate(-90, expand=True)
+----------------img_np = np.array(image)
+----------------lines = reader.readtext(img_np, detail=0, paragraph=True)
+----------------so_kh, ngay_th, tac_gia, trich_yeu, ghi_chu = phan_tich_van_ban(lines)
+----------------new_rows.append({"Số TT": 0, "Số, ký hiệu văn bản": so_kh, "Ngày tháng văn bản": ngay_th, "Tác giả văn bản": tac_gia, "Trích yếu nội dung văn bản": trich_yeu, "Số tờ": 1, "Tờ số": 0, "Ghi chú": ghi_chu})
+------------progress_bar.progress((idx + 1) / len(uploaded_images))
+--------if new_rows:
+------------frames = list((st.session_state.df, pd.DataFrame(new_rows)))
+------------st.session_state.df = tinh_toan_to_so(pd.concat(frames, ignore_index=True))
+------------st.success(f"Đã đọc xong {len(new_rows)} văn bản! Bạn kiểm tra lại các ô bên dưới và sửa nếu cần.")
 st.subheader("2. Bảng Mục lục (Sửa cột 'Số tờ', cột 'Tờ số' sẽ tự cộng dồn)")
 edited_df = st.data_editor(
 ----st.session_state.df,
