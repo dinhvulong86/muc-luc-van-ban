@@ -63,7 +63,7 @@ with st.sidebar:
 ----st.header("⚙️ Cấu hình hệ thống")
 ----raw_key = st.text_input("Nhập Gemini API Key:", value=default_key, type="password")
 ----api_key = raw_key.strip() if raw_key else ""
-----model_name = st.selectbox("Chọn mô hình AI:", options=("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"), index=0)
+----model_name = st.selectbox("Chọn mô hình AI:", options=("gemini-3.8-flash", "gemini-3.8-flash-lite", "gemini-3.0-flash"), index=0)
 ----st.divider()
 ----st.subheader("📥 Nạp file Excel/CSV có sẵn")
 ----uploaded_excel = st.file_uploader("Tải lên file mục lục cũ:", type=("xlsx", "csv"))
